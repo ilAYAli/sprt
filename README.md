@@ -24,8 +24,8 @@ Compare UCI options only when the engine configuration is part of the test:
   sprt \
     --reference ~/assets/engines/reference \
     --candidate ~/assets/engines/reference \
-    --reference-uci "nnue_file=$HOME/assets/nets/reference.net" \
-    --candidate-uci "nnue_file=$HOME/assets/nets/candidate.net" \
+    --reference-uci "nnue_file=$HOME/assets/nets/reference.nn" \
+    --candidate-uci "nnue_file=$HOME/assets/nets/<candidate>.nn" \
     --games 256
 ```
 
