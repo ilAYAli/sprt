@@ -75,6 +75,10 @@ def parse_args() -> argparse.Namespace:
                         help="engine Threads option")
     parser.add_argument("--tc", default="10+0.1",
                         help="fastchess time control passed to -each; ignored with --depth or --nodes")
+    parser.add_argument("--candidate-tc", default="",
+                        help="candidate time control, for time-odds matches; empty uses --tc")
+    parser.add_argument("--reference-tc", default="",
+                        help="reference time control, for time-odds matches; empty uses --tc")
     parser.add_argument("--depth", type=int, default=0,
                         help="fixed search depth per move, no clock; 0 uses --tc")
     parser.add_argument("--nodes", type=int, default=0,
@@ -117,6 +121,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--book-offset must be non-negative")
     if args.depth < 0 or args.nodes < 0:
         parser.error("--depth and --nodes must be non-negative")
+    if (args.candidate_tc or args.reference_tc) and (args.depth or args.nodes):
+        parser.error("--candidate-tc/--reference-tc are clocks; they cannot be combined with --depth or --nodes")
     if args.no_ntfy:
         args.ntfy_url = ""
     return args
@@ -318,7 +324,7 @@ def post_ntfy(url: str, message: str, *, title: str = "") -> bool:
 
 
 def engine_args(name: str, command: str, process_opts: list[str], threads: int, restart: str,
-                extra_options: list[str]) -> list[str]:
+                extra_options: list[str], tc: str = "") -> list[str]:
     args = [
         "-engine",
         f"name={name}",
@@ -329,8 +335,21 @@ def engine_args(name: str, command: str, process_opts: list[str], threads: int, 
     ]
     if process_opts:
         args.append(f"args={shlex.join(process_opts)}")
+    if tc:
+        args.append(f"tc={tc}")
     args.extend(f"option.{opt}" for opt in extra_options)
     return args
+
+
+def time_odds(args: argparse.Namespace) -> bool:
+    return bool(getattr(args, "candidate_tc", "") or getattr(args, "reference_tc", ""))
+
+
+def engine_tc(args: argparse.Namespace, role: str) -> str:
+    """An engine's own clock in a time-odds match, else empty (-each sets it)."""
+    if not time_odds(args):
+        return ""
+    return getattr(args, f"{role}_tc", "") or args.tc
 
 
 def limit_args(args: argparse.Namespace) -> list[str]:
@@ -340,10 +359,15 @@ def limit_args(args: argparse.Namespace) -> list[str]:
         limits.append(f"depth={args.depth}")
     if args.nodes:
         limits.append(f"nodes={args.nodes}")
-    return limits or [f"tc={args.tc}"]
+    if limits:
+        return limits
+    # Time odds: each engine carries its own tc= in its -engine block.
+    return [] if time_odds(args) else [f"tc={args.tc}"]
 
 
 def limit_label(args: argparse.Namespace) -> str:
+    if time_odds(args) and not (args.depth or args.nodes):
+        return f"tc={engine_tc(args, 'candidate')} vs tc={engine_tc(args, 'reference')}"
     return " ".join(limit_args(args))
 
 
@@ -361,9 +385,9 @@ def build_command(args: argparse.Namespace, log_pgn: Path, *, pairs_done: int = 
         f"order={args.order}",
         f"start={args.book_offset + pairs_done + 1}",
         *engine_args("candidate", args.candidate, args.candidate_opts, args.threads,
-                     args.restart, args.candidate_uci),
+                     args.restart, args.candidate_uci, engine_tc(args, "candidate")),
         *engine_args("reference", args.reference, args.reference_opts, args.threads,
-                     args.restart, args.reference_uci),
+                     args.restart, args.reference_uci, engine_tc(args, "reference")),
         "-concurrency",
         str(args.concurrency),
         "-ratinginterval",
@@ -375,8 +399,7 @@ def build_command(args: argparse.Namespace, log_pgn: Path, *, pairs_done: int = 
         f"file={log_pgn}",
         "notation=san",
         f"append={'true' if pairs_done else 'false'}",
-        "-each",
-        *limit_args(args),
+        *(["-each", *limit_args(args)] if limit_args(args) else []),
         "-config",
         f"outname={os.devnull}",
         "-autosaveinterval",
@@ -498,6 +521,9 @@ def resume_params(args: argparse.Namespace) -> dict[str, object]:
         # Only present for fixed limits, so clock-run checkpoints stay valid.
         **({"depth": args.depth} if args.depth else {}),
         **({"nodes": args.nodes} if args.nodes else {}),
+        # Only present for time odds, so equal-clock checkpoints stay valid.
+        **({"candidate_tc": engine_tc(args, "candidate"), "reference_tc": engine_tc(args, "reference")}
+           if time_odds(args) else {}),
     }
 
 
