@@ -43,6 +43,7 @@ FAKE_FASTCHESS = textwrap.dedent('''\
             print(f"Score of candidate vs reference: {w} - {l} - {d}  [0.750] {w + d + l}", flush=True)
             print("Elo difference: 190.85 +/- 50.00, LOS: 99.00 %, DrawRatio: 50.00 %", flush=True)
             print(f"SPRT: llr {0.1 * (game // 2):.2f} (5.0%), lbound -2.94, ubound 2.94", flush=True)
+    sys.exit(int(os.environ.get("FAKE_RC", "0")))
 ''')
 
 FAKE_ENGINE = "#!/bin/sh\nwhile read l; do [ \"$l\" = uci ] && echo 'id name Fake 1' && echo uciok; [ \"$l\" = quit ] && exit 0; done\n"
@@ -60,8 +61,8 @@ class ResumeTests(unittest.TestCase):
         (self.root / "book.epd").write_text("x\n")
         self.calls = self.root / "calls.txt"
 
-    def run_sprt(self, games: int, *, die_after: int = 0, extra: list[str] | None = None) -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "FAKE_CALLS": str(self.calls), "FAKE_DIE_AFTER": str(die_after)}
+    def run_sprt(self, games: int, *, die_after: int = 0, rc: int = 0, extra: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "FAKE_CALLS": str(self.calls), "FAKE_DIE_AFTER": str(die_after), "FAKE_RC": str(rc)}
         return subprocess.run(
             [
                 sys.executable, str(SPRT),
@@ -109,6 +110,23 @@ class ResumeTests(unittest.TestCase):
         # LLR = 0.30 from the killed segment + 0.20 from the resumed one.
         self.assertRegex(line, r"LLR\s+0\.50/2\.94")
         self.assertIn("resume: 6 games already played", resumed.stdout)
+        self.assertFalse(self.state.exists())
+
+    def test_shard_killed_after_its_last_pair_still_writes_its_log(self) -> None:
+        # Every pair saved, then killed before fastchess exited; the retry runs
+        # on another host, with the checkpoint but without the log.
+        killed = self.run_sprt(4, rc=1)
+        self.assertNotEqual(0, killed.returncode)
+        self.assertEqual(2, json.loads(self.state.read_text())["segments"][0]["pairs"])
+        log = self.root / "logs" / "shard.log"
+        log.unlink()
+
+        resumed = self.run_sprt(4)
+        self.assertEqual(0, resumed.returncode, resumed.stderr)
+        self.assertEqual(1, len(self.calls.read_text().splitlines()))  # nothing replayed
+        self.assertTrue(log.is_file())
+        self.assertIn("WDL 2/2/0", log.read_text())
+        self.assertIn("resume: 4 games already played", log.read_text())
         self.assertFalse(self.state.exists())
 
     def test_changed_settings_start_over(self) -> None:

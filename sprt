@@ -882,9 +882,14 @@ def main() -> int:
     post_ntfy(args.ntfy_url, start_msg)
 
     if pairs_done >= total_rounds(args.games):
+        # Killed after its last pair was saved: nothing left to play, but the
+        # log is this shard's result (Forge requires it), so write it.
         trim_pgn(pgn, resume)
         done = ProgressFormatter(args.games, True, resume)
-        print(done.combined_line(str(prior.get("ubound") or "nan")), end="", flush=True)
+        line = done.combined_line(str(prior.get("ubound") or "nan"))
+        with log.open("a") as log_file:
+            log_file.write(f"{start_msg}\n\n{line.strip()}\n")
+        print(line, end="", flush=True)
         state_path.unlink(missing_ok=True)
         return 0
     if pairs_done:
